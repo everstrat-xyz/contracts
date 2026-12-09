@@ -45,7 +45,13 @@ StrategyKeeperExecutor::pendingRedemptionNeedsETH()
 ├── It should anchor the scan at QueueKeeperExecutor.nextLiveBatchIdToProcess() (the two
 │   executors must agree on which batch is next, or reserved ETH drifts)
 ├── It should not count the unpriced current batch
-└── It should count priced batches inside MAX_BATCH_PROCESSING_TIME
+├── It should count priced batches inside MAX_BATCH_PROCESSING_TIME
+├── It should count every payable request in a large batch (audit G5)
+│   and match liveRedemptionOffsets().liabilityETH when both scans cover the same batches
+│   and the keeper deducts zero tokens for slippage
+├── It should drop processed requests from the estimate
+├── It should deduct slippage failures among the first MAX_USERS_COST_SCAN unprocessed requests
+└── It should include slippage failures beyond MAX_USERS_COST_SCAN in the funding estimate
 
 StrategyKeeperExecutor::setControllerReserveETH / setExitLiquidityTargetETH / setSyncInterval / setMinWithdrawETH
 └── It should enforce ADMIN_ROLE and accept 0 as a meaningful explicit choice
