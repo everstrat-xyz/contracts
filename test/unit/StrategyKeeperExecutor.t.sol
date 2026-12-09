@@ -621,9 +621,8 @@ contract StrategyKeeperExecutorTest is ProtocolTestBase {
         assertApproxEqAbs(executor.pendingRedemptionNeedsETH(), EXIT_ETH, 1);
     }
 
-    /// @dev Audit G5: the estimate used to price only the first 50 unprocessed users of a batch,
-    ///      under-withdrawing for larger batches. It must now cover every request and equal the
-    ///      liability NAV already deducts.
+    /// @dev Covers every payable request in a large batch. The estimate equals the NAV liability
+    ///      here because both scans cover the same batch and the keeper deducts zero tokens for slippage.
     function test_PendingRedemptionNeedsETH_CountsEveryUserInLargeBatch() public {
         uint256 batchId = _queueManySmallExits(MANY_EXIT_USERS);
         _priceQueuedBatch();
@@ -675,8 +674,8 @@ contract StrategyKeeperExecutorTest is ProtocolTestBase {
         assertGt(token.balanceOf(griefer), 0);
     }
 
-    /// @dev Past `MAX_USERS_COST_SCAN` requests are costed from the batch total without a
-    ///      slippage check, so a closing request there is counted: the estimate errs high.
+    /// @dev The slippage failure is beyond `MAX_USERS_COST_SCAN`, so both the keeper estimate
+    ///      and the NAV liability include it.
     function test_PendingRedemptionNeedsETH_CountsSlippageCloserPastScanCap() public {
         _deployCapitalToStrategy();
         uint256 batchId = _queueManySmallExits(executor.MAX_USERS_COST_SCAN());

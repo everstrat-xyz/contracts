@@ -319,12 +319,10 @@ contract StrategyKeeperExecutor is IStrategyKeeperExecutor, KeeperExecutorBase {
         return shortfall < excess ? shortfall : excess;
     }
 
-    /// @dev ETH the Controller must hold to settle in-window priced batches. Matches
-    ///      share-price accounting: the current unpriced batch is still cancellable
-    ///      equity (`liveRedemptionOffsets` is 0), so counting it here would let a
-    ///      queue-then-cancel loop pull LP (`WithdrawShortfall`) and re-deposit
-    ///      (`DepositExcess`). After `priceBatch` the batch is in
-    ///      `[cursor, currentBatchId)` and is costed at `finalEvePrice`.
+    /// @dev Estimates ETH to reserve for in-window priced batches from the keeper cursor.
+    ///      The current unpriced batch is excluded because its requests can still be cancelled.
+    ///      Including it would let a queue-then-cancel loop pull LP through `WithdrawShortfall`
+    ///      and redeploy it through `DepositExcess`.
     function _pendingRedemptionNeedsETH(IRegistry _registry) internal view returns (uint256 needsETH) {
         IExitQueue queue = IExitQueue(_registry.exitQueue());
         uint256 currentBatchId = queue.currentBatchId();

@@ -60,8 +60,13 @@ interface IStrategyKeeperExecutor is IKeeperExecutorBase {
     function lastSyncAt() external view returns (uint256);
     function exitLiquidityTargetETH() external view returns (uint256);
     function minExitLiquidityTopUpETH() external view returns (uint256);
-    /// @notice ETH the Controller must hold to settle in-window priced batches.
-    ///         The current unpriced batch is excluded (cancellable equity).
+    /// @notice Estimates the ETH the Controller should reserve for in-window priced batches.
+    /// @dev The estimate uses each scanned batch's remaining token total and final price.
+    ///      It deducts tokens for slippage failures found among the first `MAX_USERS_COST_SCAN`
+    ///      unprocessed requests per batch. A failure beyond that limit can overstate funding
+    ///      needs and leave excess ETH idle on the Controller.
+    ///      The estimate equals `liveRedemptionOffsets().liabilityETH` when both scans cover
+    ///      the same batches and the keeper deducts zero tokens for slippage.
     function pendingRedemptionNeedsETH() external view returns (uint256 needsETH);
 
     /**
