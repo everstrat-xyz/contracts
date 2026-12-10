@@ -181,10 +181,9 @@ interface IController {
         external
         returns (uint256 eveAmount, uint256 feeETHEquivalent);
 
-    /// @notice Prices the current ExitQueue batch at the live AMM base price.
-    /// @dev Reads `eveBasePriceInETH()` before marking this batch priced, so the
-    ///      batch being settled is still equity. Already-priced in-window batches
-    ///      are already deducted from NAV and live supply.
+    /// @notice Opens the processing window for the current ExitQueue batch.
+    /// @dev Records the current AMM base price for reference. Each redemption uses
+    ///      the batch's live settlement price in the processing transaction.
     function priceBatch() external;
 
     /// @notice Processes redemption requests from a batch in the given range

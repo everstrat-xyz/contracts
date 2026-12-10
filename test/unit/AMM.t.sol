@@ -1706,7 +1706,7 @@ contract AMMTest is ProtocolTestBase {
         uint256 tokensReceived = eve.balanceOf(user2);
         assertApproxEqRel(tokensReceived, expectedTokens, 1e15, "Tokens should match ETH premium price calculation");
 
-        // User2 exits - redemption is priced at the live base price (NAV−L / liveSupply) in ETH
+        // User2 exits - redemption is priced at the live base price (NAV / totalSupply) in ETH
         uint256 user2Balance = eve.balanceOf(user2);
         uint256 ethRequested = EXIT_SMALL_ETH;
 

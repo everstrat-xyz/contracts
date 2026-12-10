@@ -71,7 +71,7 @@ AMM::exit(uint256 _requestedETH, uint256 _maxTokensToBurn, uint256 _priceToleran
 │   ├── When _priceTolerance is greater than Math.SCALE_FACTOR (1e18)
 │   │   └── It should revert with AMMInvalidRange
 │   ├── When calculating tokensToBurn and ethToRedeem
-│   │   └── It should use the live base price in ETH (NAV−L / liveSupply via _basePriceFromNAV)
+│   │   └── It should use the live base price in ETH (NAV / totalSupply via _basePriceFromNAV)
 │   ├── When tokensToBurn calculation results in zero
 │   │   └── It should revert with AMMTooLowETHRequested
 │   ├── When _maxTokensToBurn is less than calculated tokensToBurn
@@ -212,14 +212,14 @@ AMM::evePremiumPriceInETH()
 │   └── It should revert with AMMZeroTotalSupply
 └── Given valid state
     ├── It should match formula: (liveNAV * NORMALIZATION_FACTOR) / (liveSupply * cw / SCALE_FACTOR)
-    ├── It should use totalNAVInETH() (strategies + controller + AMM free balance − in-window priced liability)
-    └── It should use liveSupply = totalSupply − in-window priced escrow (unpriced queued EVE stays in)
+    ├── It should use totalNAVInETH(), which excludes ETH reserved for settled claims
+    └── It should include queued EVE in supply until burned
 
 AMM::eveBasePriceInETH()
 └── Given valid state
     ├── It should match formula: (liveNAV * NORMALIZATION_FACTOR) / liveSupply
-    ├── It should use totalNAVInETH() (strategies + controller + AMM free balance − in-window priced liability)
-    └── It should use liveSupply = totalSupply − in-window priced escrow (unpriced queued EVE stays in)
+    ├── It should use totalNAVInETH(), which excludes ETH reserved for settled claims
+    └── It should include queued EVE in supply until burned
 
 AMM::evePremiumPriceInUSD()
 ├── Given total supply is zero

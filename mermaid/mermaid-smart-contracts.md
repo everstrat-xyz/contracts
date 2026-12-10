@@ -341,7 +341,7 @@ graph TB
 - **Live-price settlement (audit G1, ExitQueue v1.1.0)**: Queued EVE, priced or not, stays equity in NAV and supply until paid (`liveRedemptionOffsets()` is always `(0, 0)`). `priceBatch` fixes membership and starts the 3-day window; requests settle at the live `eveBasePriceInETH()` in the paying transaction (`batchInfo().finalEvePrice`, pinned per transaction by `pullRequest` via transient storage), so nothing steps at lapse. `pullRequest` after expiry reverts `ExitQueueBatchExpired`. Scan window `[liveScanFromBatchId, currentBatchId)` (empty range: both equal, including at init). Cap `MAX_LIVE_PRICED_BATCHES = 25` from `ExitQueueLimits` (aliased by keeper `MAX_BATCH_SCAN`; DoS bound, not cadence). Do not use the keeper cursor for NAV.
 - **batchInfo()** returns `canBeProcessed`, `finalEvePrice`, `totalTokensToBurn`, `createdAt`, and **`pricedAt`** (timestamp when the batch was priced; zero if not yet priced).
 - **requestCanBeClosed(batchId, user)** returns whether a user can close their request (true if batch not priced, or priced but past MAX_BATCH_PROCESSING_TIME; false if processed, not in batch, or within the processing window).
-- **Request Closure Restriction**: After a batch is priced (`canBeProcessed == true`), requests cannot be closed **within** MAX_BATCH_PROCESSING_TIME of `pricedAt`. Within that window they must be settled via `pullRequest()` (or wait out the window). This prevents users from gaming the system by canceling after seeing the final price.
+- **Request Closure Restriction**: After a batch is priced (`canBeProcessed == true`), requests cannot be closed **within** MAX_BATCH_PROCESSING_TIME of `pricedAt`. Within that window they must be settled via `pullRequest()` (or wait out the window).
 - **Upper Bound / Escape Hatch**: If more than MAX_BATCH_PROCESSING_TIME has passed since `pricedAt`, `pullRequest` is forbidden and users may close via `closeRequest()`. **RequestClosed** event includes `viaEscapeHatch` (true when closed via escape hatch).
 - **Access**: AMM_ROLE can push/pull/close requests, CONTROLLER_ROLE can price batches, ADMIN_ROLE can pause/unpause
 - **Errors**: ExitQueueZeroAddress, ExitQueueZeroPrice, ExitQueueBatchCannotBeProcessed, ExitQueueBatchIsEmpty, ExitQueueRequestNotInBatch, ExitQueueRequestAlreadyProcessed, ExitQueueRequestCannotBeClosed, ExitQueueRequestAlreadyInBatch, ExitQueueInvalidRange, ExitQueueBatchExpired, ExitQueueTooManyLivePricedBatches, ExitQueueTokensOverflow
@@ -445,7 +445,7 @@ graph TB
 #### **Pricing Mechanism**
 - **ETH-First Calculation**: AMM uses ETH-based NAV for price calculations, then converts to USD when needed
 - **NAV Source**: StrategyManager provides total NAV in ETH via `totalNAVInETH()` (primary function; reverts if any strategy `navInETH()` reverts)
-- **Dual pricing in ETH**: Base price (`liveNAV / liveSupply`) and Premium price (`liveNAV / (liveSupply · cw)`) — live supply excludes in-window priced escrow; unpriced queued EVE stays in the denominator
+- **Dual pricing in ETH**: Base price (`liveNAV / liveSupply`) and Premium price (`liveNAV / (liveSupply · cw)`) — live supply includes all queued EVE until settlement burns it
 - **Enter/Exit Operations**: Use ETH prices directly - **NO oracle calls in hot path**
 - **USD Prices**: Derived by converting ETH prices via Oracle (only for view functions)
 - **Oracle Usage**: Chainlink ETH/USD price feed is only used for:

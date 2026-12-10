@@ -583,14 +583,12 @@ interface IStrategyManager {
     /**
      * @notice Get the total NAV in ETH terms (18 decimals)
      * @dev Sums each registered strategy's `navInETH()` (any revert freezes the protocol),
-     *      then adds StrategyManager, Controller, and AMM ETH balances, then adds the ETH
+     *      then adds StrategyManager and Controller ETH balances, AMM free ETH, and the ETH
      *      value of each whitelisted supported-ERC-20 balance priced via the protocol Oracle
-     *      (see `addSupportedERC20()`), then deducts in-window priced ExitQueue liability
-     *      (`liveRedemptionOffsets`). Unpriced queued EVE is still equity and is not deducted.
-     *      Liability lapses when a batch exceeds `MAX_BATCH_PROCESSING_TIME` (view-only).
-     *      Reverts if liability exceeds gross NAV (fail-closed). Zero supported-ERC-20
-     *      balances skip the Oracle entirely; a non-zero balance with a stale or invalid feed
-     *      reverts and freezes NAV. Recover via `forceRemoveStrategy()` (ADMIN) or
+     *      (see `addSupportedERC20()`). ExitQueue v1.1.0 reports a zero NAV offset throughout
+     *      the queue lifecycle. AMM free ETH excludes amounts reserved for settled claims.
+     *      Zero supported-ERC-20 balances skip the Oracle. A stale or invalid feed for a token
+     *      with a non-zero balance freezes NAV. Recover via `forceRemoveStrategy()` (ADMIN) or
      *      `removeSupportedERC20()` (ADMIN or SECURITY).
      * @return uint256 Total NAV in ETH
      */

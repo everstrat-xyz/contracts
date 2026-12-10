@@ -368,8 +368,7 @@ contract ExitQueue is IExitQueue, Initializable, UUPSUpgradeable, RegistryClient
     /**
      * @notice Advance {liveScanFromBatchId} past priced batches that are empty or past
      * `MAX_BATCH_PROCESSING_TIME`. Ids in `[liveScanFromBatchId, currentBatchId)` are
-     * priced by construction. Does not change live offsets (the view already time-filters);
-     * keeps the scan bounded after writes.
+     * priced by construction. {priceBatch} uses this range to enforce the batch cap.
      */
     function _advanceLo() internal {
         uint256 lo_ = liveScanFromBatchId;
@@ -400,15 +399,7 @@ contract ExitQueue is IExitQueue, Initializable, UUPSUpgradeable, RegistryClient
         if (!_batch.unprocessedUsers.contains(_user)) {
             revert ExitQueueRequestNotInBatch();
         }
-        /* If the batch is priced, all the requests are considered final and
-        must be pulled from the queue by the AMM.
-
-        The only possible exception here is if the maximum time allowed for processing a batch
-        has been exceeded.
-        */
-        if (_batch.canBeProcessed && block.timestamp - _batch.pricedAt <= MAX_BATCH_PROCESSING_TIME) {
-            revert ExitQueueRequestCannotBeClosed();
-        }
+        if (_isInWindow(_batch)) revert ExitQueueRequestCannotBeClosed();
     }
 
     /**
@@ -425,10 +416,7 @@ contract ExitQueue is IExitQueue, Initializable, UUPSUpgradeable, RegistryClient
     ) internal view returns (bool) {
         if (_request.processed) return false;
         if (!_batch.unprocessedUsers.contains(_user)) return false;
-        if (_batch.canBeProcessed && block.timestamp - _batch.pricedAt <= MAX_BATCH_PROCESSING_TIME) {
-            return false;
-        }
-        return true;
+        return !_isInWindow(_batch);
     }
 
     // ============ Pausable Functions ============

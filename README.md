@@ -72,11 +72,11 @@ A static (immutable) bonding curve contract that handles ETH deposits and EVE to
 - **Static Contract:** Immutable "code is law" implementation
 - **Native ETH Support:** Users deposit and redeem native ETH (no ERC20 tokens)
 - **Bonding Curve Pricing:** Dynamic pricing based on NAV and connector weight
-- **Dual Pricing:** Base price (`liveNAV / liveSupply`) and Premium price (`liveNAV / (liveSupply · cw)`) — live NAV excludes in-window priced ExitQueue liability; live supply excludes in-window escrowed EVE. Unpriced queued tokens stay in the denominator.
+- **Dual Pricing.** The base price is `NAV / totalSupply` and the premium price is `NAV / (totalSupply · cw)`. Both include queued EVE in supply until settlement burns it.
 - **Oracle Usage:** Oracle is NOT used in enter/exit operations (hot path). Oracle is only used for:
   - Bootstrap minimum deposit validation (converts ETH to USD to check MIN_INITIAL_DEPOSIT_USD)
   - USD price view functions (`eveBasePriceInUSD()`, `evePremiumPriceInUSD()`)
-- **Redemption Queue:** Queued redemption system via ExitQueue for insufficient liquidity. Unpriced queued EVE is still cancellable equity (NAV/supply unchanged). After `priceBatch`, live NAV deducts `liabilityETH` and live supply deducts escrowed tokens until pull, slippage close, or the 3-day window lapses
+- **Redemption Queue.** When liquidity is insufficient, the AMM holds the requested EVE in escrow. Requests settle at the live base price during the batch’s three-day processing window, subject to the user’s slippage tolerance.
 - **Batch Exit Minimum:** `minBatchExitETH` (default 0.001 ETH) enforced on the queued exit path only; immediate exit has no minimum. Admin-configurable via `setMinBatchExitETH()` (0 disables the check; capped at `MIN_BATCH_EXIT_ETH_UPPER_BOUND` = 0.05 ETH).
 - **Pull-over-Push Redemption:** Processed redemptions credit ETH to `claimableBalances` rather than pushing directly to the user, preventing malicious recipients from blocking batch processing
 - **Free Balance Tracking:** `freeBalance()` returns `address(this).balance - lockedForClaims`, used for liquidity checks so locked claim funds are never double-counted
@@ -227,7 +227,7 @@ Peers (AMM, StrategyManager, ExitQueue, EVE) are resolved via Registry at call t
 - `provideExitLiquidity(uint256 _amount)`: Sends ETH from Controller to the AMM to fund immediate redemptions; reverts with `ControllerInsufficientBalance` when `_amount > controller.balance`. Driven automatically by the `StrategyKeeperExecutor`'s `ProvideExitLiquidity` action (AMM float below `exitLiquidityTargetETH` → top up from idle Controller ETH, minimum top-up `minExitLiquidityTopUpETH`)
 
 **Redemption Queue Operations:**
-- `priceBatch()`: Prices the current batch using AMM's live base EVE price (`eveBasePriceInETH()`, already net of previously priced in-window batches; this batch is still equity at the read), making it processable
+- `priceBatch()` records the current AMM base price for reference and opens the batch for processing.
 - `processRequest(uint256 _batchId, address _user)`: Processes a single redemption request, handling slippage protection
 - `processRequests(uint256 _batchId)`: Processes all unprocessed requests in a batch
 - `processRequests(uint256 _batchId, uint256 _startIndex, uint256 _endIndex)`: Processes requests in a specific range within a batch
@@ -274,9 +274,9 @@ An upgradeable contract that manages queued redemption requests, allowing users 
 - **Access:** `ADMIN_ROLE` on Registry for pause/unpause/upgrade
 - **Slippage Protection:** Price tolerance checks to protect users from unfavorable price movements
 - **Pausable:** Can be paused by ADMIN_ROLE or SECURITY_ROLE (`pushRequest`, `pullRequest`, and `priceBatch` are paused; `closeRequest` works when paused for emergency withdrawals)
-- **Live share-price offsets:** `liveRedemptionOffsets()` returns `(liabilityETH, escrowedSupply)` for in-window priced, unfinished batches. StrategyManager deducts liability from NAV; AMM and fee mint deduct escrowed supply. Unpriced requests and batches past `MAX_BATCH_PROCESSING_TIME` contribute `(0, 0)` — liability lapses on the clock with no reset tx. Scan window is `[liveScanFromBatchId, currentBatchId)` (equals `currentBatchId` when empty, including at init). Do not use the keeper batch cursor for NAV.
-- **Live-priced batch cap:** `MAX_LIVE_PRICED_BATCHES = 25` from `ExitQueueLimits` (aliased by ExitQueue and both keeper `MAX_BATCH_SCAN` constants). `priceBatch` reverts `ExitQueueTooManyLivePricedBatches` if the live-scan width would exceed it. A DoS / `enter()` gas bound, not a cadence target — keeper `minBatchAge` vs the 3-day window implies ~3 overlapping batches.
-- **Version Tracking:** Returns "1.0.0"
+- **Share-price offsets.** Since ExitQueue v1.1.0, `liveRedemptionOffsets()` always returns `(0, 0)`. Pricing and expiry leave NAV and supply unchanged. Successful settlement burns the escrowed EVE and reserves the payout in `lockedForClaims`, which the AMM excludes from `freeBalance()`.
+- **Priced batch cap.** `priceBatch` reverts with `ExitQueueTooManyLivePricedBatches` if opening the batch would make `[liveScanFromBatchId, currentBatchId)` wider than `MAX_LIVE_PRICED_BATCHES` (25). Both keepers use the same limit for `MAX_BATCH_SCAN`.
+- **Version Tracking:** Returns "1.1.0"
 - **Upgrade Safety:** Includes storage gaps to prevent storage collisions
 
 **Key Functions:**
@@ -304,14 +304,14 @@ function unprocessedUsers(uint256 _batchId, uint256 _startIndex, uint256 _endInd
 
 **Batch Lifecycle:**
 1. **Request Creation:** AMM calls `pushRequest()` to queue a redemption request in the current batch (EVE is transferred to the AMM, not burned — still cancellable equity). Reverts `ExitQueueTokensOverflow` if `totalTokensToBurn` would exceed `uint128`.
-2. **Batch Pricing:** Controller calls `priceBatch()` to set the final EVE price and `pricedAt` timestamp, and make the batch processable (not callable while ExitQueue or Controller is paused). From this moment live NAV deducts `remainingTokens * finalEvePrice` and live supply deducts remaining escrowed EVE. Reverts `ExitQueueTooManyLivePricedBatches` if `[liveScanFromBatchId, currentBatchId)` already has `MAX_LIVE_PRICED_BATCHES` ids.
-3. **Request Processing (in-window only):** AMM calls `pullRequest()` to process individual requests, with slippage checks. After `MAX_BATCH_PROCESSING_TIME`, `pullRequest` reverts `ExitQueueBatchExpired` — live NAV has already dropped the liability.
+2. **Batch pricing.** The Controller calls `priceBatch()` to close the batch to new requests, record the current base price for reference, and start the processing window at `pricedAt`. Both the Controller and ExitQueue must be unpaused.
+3. **Request processing.** The first `pullRequest()` for a batch in a transaction pins the live base price for that batch for the rest of the transaction. If the request meets its slippage tolerance, the AMM burns its EVE and credits the ETH payout to the user’s claimable balance.
 4. **Manual Cancellation:** AMM calls `closeRequest()` to allow users to cancel requests (works even when paused)
-   - **Request closure restriction:** After a batch is priced (`canBeProcessed == true`), requests cannot be closed **within** `MAX_BATCH_PROCESSING_TIME` of `pricedAt`. Within that window they must be settled via `pullRequest()` (or wait out the window). This prevents users from gaming the system by canceling after seeing the final price.
-   - **Upper bound / escape hatch:** If more than `MAX_BATCH_PROCESSING_TIME` has passed since the batch was priced, `pullRequest` is forbidden and users may close via `closeRequest()`. Liability has already lapsed in `liveRedemptionOffsets()` with no reset tx. Use `batchInfo()` for `pricedAt` and `requestCanBeClosed(batchId, user)` to check before calling `cancelRedemption()`.
+   - Users can cancel before pricing. From `pricedAt` through `pricedAt + MAX_BATCH_PROCESSING_TIME` inclusive, the batch is open for settlement and users must wait to cancel.
+   - Once the deadline passes, `pullRequest()` reverts with `ExitQueueBatchExpired`. Users can check `requestCanBeClosed(batchId, user)` and recover their EVE via `AMM.cancelRedemption()`.
 
 **Slippage Protection:**
-- When `pullRequest()` is called, the contract checks if the final price has dropped below the user's tolerance threshold
+- When `pullRequest()` is called, the contract checks the settlement price against the user's tolerance relative to their request-time price.
 - If slippage exceeds tolerance, `closedDueToSlippage` flag is set to true
 - Users receive their tokens back instead of ETH when slippage is too high
 
@@ -325,7 +325,7 @@ function unprocessedUsers(uint256 _batchId, uint256 _startIndex, uint256 _endInd
 - `ExitQueueRequestCannotBeClosed`: Thrown when request cannot be closed (batch is priced and still within `MAX_BATCH_PROCESSING_TIME` of `pricedAt`)
 - `ExitQueueRequestAlreadyInBatch`: Thrown when request is already in batch
 - `ExitQueueInvalidRange`: Thrown when invalid range is provided
-- `ExitQueueBatchExpired`: Thrown when `pullRequest` is called after `MAX_BATCH_PROCESSING_TIME` (live NAV has already dropped the liability)
+- `ExitQueueBatchExpired` is thrown when `pullRequest` is called after the batch processing deadline.
 - `ExitQueueTooManyLivePricedBatches`: Thrown when pricing would leave more than `MAX_LIVE_PRICED_BATCHES` ids in the live-scan window
 - `ExitQueueTokensOverflow`: Thrown when adding to `totalTokensToBurn` would exceed `uint128`
 
@@ -353,12 +353,12 @@ An upgradeable contract that manages external investment strategies and NAV calc
 **Features:**
 - **Upgradeable Pattern:** Uses UUPS (Universal Upgradeable Proxy Standard)
 - **Registry-Centric Access:** `ADMIN_ROLE` on Registry for strategy management; registered `CONTROLLER` for fund operations
-- **ETH-First NAV Calculation:** NAV is calculated in ETH terms first (via `strategy.navInETH()`), then converted to USD when needed via Oracle. Total NAV includes NAV from all registered strategies (any reverting `navInETH()` freezes the protocol), StrategyManager's ETH balance (in-flight funds), the Controller's ETH balance (undistributed funds), the AMM's free balance (ETH available for immediate redemptions; excludes `lockedForClaims`), and the ETH value of every whitelisted supported-ERC-20 balance (priced via `Oracle.convert()` with decimals normalized through `IERC20Metadata.decimals()`), **minus in-window priced ExitQueue liability** (`liveRedemptionOffsets().liabilityETH`). Unpriced queued EVE is still equity. Liability lapses after `MAX_BATCH_PROCESSING_TIME` with no reset tx. Reverts `StrategyManagerQueuedLiabilityExceedsNAV` if liability exceeds gross NAV.
+- **ETH-First NAV Calculation:** NAV is calculated in ETH terms first (via `strategy.navInETH()`), then converted to USD when needed via Oracle. Total NAV includes NAV from all registered strategies (any reverting `navInETH()` freezes the protocol), StrategyManager's ETH balance (in-flight funds), the Controller's ETH balance (undistributed funds), the AMM's free balance (ETH available for immediate redemptions; excludes `lockedForClaims`), and the ETH value of every whitelisted supported-ERC-20 balance (priced via `Oracle.convert()` with decimals normalized through `IERC20Metadata.decimals()`). The queue reports a zero NAV offset for outstanding redemptions.
 - **NAV Fail-Closed:** If any registered strategy's `navInETH()` reverts, `totalNAVInETH()` reverts and enter/exit/pricing halt until the strategy is fixed or force-removed via `forceRemoveStrategy()` (escape hatch for reverting or over-reporting `navInETH()`). Clean removal of an emptied strategy uses `removeStrategy()` (requires a successful dust-NAV read). Supported-ERC-20 pricing follows the same philosophy: a stale/invalid Oracle feed for a whitelisted token with a non-zero balance freezes NAV (escape hatch: `removeSupportedERC20()` by `ADMIN_ROLE` or `SECURITY_ROLE`); zero balances skip the Oracle entirely
 - **Supported-ERC-20 Whitelist:** EnumerableSet of ERC-20 tokens the StrategyManager may hold — e.g. the paired token `UniCLStrat.emergencyExit()` transfers here during an emergency unwind. Whitelisting keeps that value counted in NAV so users cannot enter/exit at prices that ignore recoverable assets. `addSupportedERC20()` is `ADMIN_ROLE`-only (validates non-zero address, code presence, and Oracle priceability); `removeSupportedERC20()` is `ADMIN_ROLE` or `SECURITY_ROLE` (instant stale-feed / dust-NAV escape hatch — allowed even with a non-zero balance; the value drops out of NAV immediately) and makes no external calls so a bricked token cannot block its own removal. Both work while paused. **Recovery:** `convertSupportedERC20ToETH(token, adapter, path, amountIn, minETHOut)` (`ADMIN_ROLE` or `SECURITY_ROLE`, works while paused) sells a whitelisted balance through the shared Converter and sends the ETH to the Controller, so the value NAV counts can be paid to redeemers. The route must sell `token` for WETH, and the swap must return at least the larger of `minETHOut` and the Oracle value less `MAX_ERC20_RECOVERY_SLIPPAGE_BPS` (3%).
 - **Strategy Removal:** `removeStrategy()` requires a successful `navInETH()` read and reverts if `nav > MAX_NAV_RESIDUE` (10 wei). A reverting `navInETH()` bubbles up — use `forceRemoveStrategy()` instead. Emits `StrategyRemoved(strategy)`. Callable while paused (unlike `addStrategy()`). Both removal paths share `_deregisterStrategy()`: best-effort `revokeCallerRole` via the Converter (emits `CallerRoleRevokeFailed` on failure); does **not** clear `lastStrategyWithdrawal` (cooldown is wall-clock on the strategy address and must survive remove → re-add); strategy-local LP-fee accounting lives on the strategy, so there is no SM-side fee counter to clear. Strategies must include pending underlying withdrawals in `navInETH()` — see `IStrategy`
 - **Force Removal:** `forceRemoveStrategy()` (`ADMIN_ROLE`, 48h timelock in production) skips the NAV residue check — escape hatch for strategies whose `navInETH()` over-reports or reverts. Reads NAV via `try/catch` for observability only; emits `StrategyForceRemoved(strategy, reportedNAV, navReverted)`; capital recovery via `IStrategy.emergencyExit()`. Does not require the strategy to be paused. Callable while paused.
-- **Performance Fees:** Strategy-local LP-fee accounting (`IStrategy.pendingPerformanceFeeInETH` / `settlePerformanceFee`); StrategyManager orchestrates harvest and mints EVE to `daoTreasury` (bonding-curve dilution, no ETH extraction from strategies). **One EVE mint per harvest batch** at `totalFeeETH * liveSupply / (totalNAV - totalFeeETH)` (`liveSupply = totalSupply - escrowedSupply`; reverts `StrategyManagerEscrowExceedsSupply` if escrow exceeds supply; `totalNAV` is already net of in-window priced liability). Batch harvest wraps each `settlePerformanceFee()` in `try/catch` (`StrategyHarvestFailed` + continue; failed strategies omitted from the mint sum); single-strategy harvest is strict. Keeper/admin entry: `Controller.harvestPerformanceFeeFromStrategy(s)` (`ADMIN_ROLE` or `KEEPER_ROLE`); StrategyManager delegate is registered `CONTROLLER` only. Paginated overload `[startIndex, endIndex)`. Withdrawals batch-harvest accrued fees before withdrawal (same try/catch). Paused strategies report zero pending fees and skip settlement until unpaused; `emergencyExit()` writes off pending local fees (charged = earned after any best-effort accrue) after sweep. `pendingPerformanceFeeInETH` reverts for unregistered strategies. Fees accrue only when `performanceFeeBps > 0`; treasury must be non-zero at init and in `setDaoTreasury()`. Requires `MINTER_ROLE` on Registry.
+- **Performance Fees:** Strategy-local LP-fee accounting (`IStrategy.pendingPerformanceFeeInETH` / `settlePerformanceFee`); StrategyManager orchestrates harvest and mints EVE to `daoTreasury` (bonding-curve dilution, no ETH extraction from strategies). **One EVE mint per harvest batch** at `totalFeeETH * totalSupply / (totalNAV - totalFeeETH)` with ExitQueue v1.1.0. Queued EVE participates in fee dilution until settlement. Batch harvest wraps each `settlePerformanceFee()` in `try/catch` (`StrategyHarvestFailed` + continue; failed strategies omitted from the mint sum); single-strategy harvest is strict. Keeper/admin entry: `Controller.harvestPerformanceFeeFromStrategy(s)` (`ADMIN_ROLE` or `KEEPER_ROLE`); StrategyManager delegate is registered `CONTROLLER` only. Paginated overload `[startIndex, endIndex)`. Withdrawals batch-harvest accrued fees before withdrawal (same try/catch). Paused strategies report zero pending fees and skip settlement until unpaused; `emergencyExit()` writes off pending local fees (charged = earned after any best-effort accrue) after sweep. `pendingPerformanceFeeInETH` reverts for unregistered strategies. Fees accrue only when `performanceFeeBps > 0`; treasury must be non-zero at init and in `setDaoTreasury()`. Requires `MINTER_ROLE` on Registry.
 - **Peer resolution:** AMM, Controller, Oracle addresses from Registry (`Auth`); `totalNAVInETH()` reverts if `AMM` key not registered
 - **Oracle Integration:** Uses Oracle contract for ETH/USD conversion (only when USD values are needed)
 - **Fund Deposit:** Deposits ETH to strategies proportionally based on safety levels (healthy strategies with `maxDeposit() > 0` only)
@@ -940,10 +940,10 @@ forge script script/FinalizeProtocolDeploy.s.sol:FinalizeProtocolDeploy --rpc-ur
   - Controller balance (undistributed ETH awaiting strategy allocation)
   - AMM free balance (ETH available on AMM; excludes `lockedForClaims` committed to pending claims)
   - ETH value of each whitelisted supported-ERC-20 balance
-  - **Minus** in-window priced ExitQueue liability (`liveRedemptionOffsets().liabilityETH`). Unpriced queued EVE is still equity; liability lapses after `MAX_BATCH_PROCESSING_TIME` with no reset tx. Reverts `StrategyManagerQueuedLiabilityExceedsNAV` if liability exceeds gross NAV.
+  - StrategyManager ETH balance (in-flight funds)
 - **NAV During Enter**: AMM subtracts `msg.value` from the StrategyManager NAV before pricing. The incoming deposit is already counted in `amm.freeBalance()` at the time of the NAV read; subtracting it ensures the depositor is priced against pre-deposit NAV (i.e., their deposit moves the price for the *next* buyer, not themselves).
-- **Base Price in ETH**: `liveNAV / liveSupply` where `liveSupply = totalSupply - escrowedSupply` (in-window priced escrow). Unpriced queued tokens stay in the denominator. Reverts `AMMEscrowExceedsSupply` if escrow exceeds supply.
-- **Premium Price in ETH**: `liveNAV / (liveSupply * connector_weight)` (same live NAV / live supply)
+- **Base price in ETH** is `NAV / totalSupply`, including all outstanding queued EVE.
+- **Premium price in ETH** is `NAV / (totalSupply * connector_weight)`.
 - **Enter/Exit Operations**: Use ETH prices directly (`_evePremiumPriceInETH()` for enter, `_eveBasePriceInETH()` for exit) - **NO oracle calls in hot path**
 - **USD Prices**: Base and premium prices in USD are derived by converting ETH prices via Oracle (only for view functions)
 - **Oracle Usage**: Chainlink ETH/USD price feed is only used for:
@@ -967,8 +967,8 @@ forge script script/FinalizeProtocolDeploy.s.sol:FinalizeProtocolDeploy --rpc-ur
    - AMM calculates tokens to burn based on base price in ETH (`_eveBasePriceInETH()`) - **no oracle call**
    - If sufficient free balance (`freeBalance() >= ethToRedeem`): immediate redemption (returns 0; no `minBatchExitETH` check)
    - If insufficient: reverts with `AMMTooLowBatchExitETH` when `ethToRedeem < minBatchExitETH` (default 0.001 ETH, admin-tunable up to 0.05 ETH); otherwise queues to ExitQueue (returns batchId)
-   - Keeper (KEEPER_ROLE) calls `Controller.priceBatch()` to price the current batch (settles at live `eveBasePriceInETH()`, which is already net of previously priced in-window batches; this batch is still equity at the read)
-   - Keeper calls `Controller.processRequest()` or `Controller.processRequests()` to process queued redemptions **only while the batch is inside `MAX_BATCH_PROCESSING_TIME`**. After that window `pullRequest` reverts `ExitQueueBatchExpired` and live NAV has already dropped the liability.
+   - A keeper with `KEEPER_ROLE` calls `Controller.priceBatch()` to record the reference price and open the processing window.
+   - The keeper calls `Controller.processRequest()` or `Controller.processRequests()` within that window. Requests settle at the live base price for the batch in that transaction.
    - AMM credits `claimableBalances[user]` with `ethToRedeem` (**pull-over-push**); excess `msg.value` is returned to Controller
    - User calls `AMM.claim()` to pull their ETH 
    - If price slippage exceeds tolerance, request is closed, tokens are refunded, and all `msg.value` is returned to Controller

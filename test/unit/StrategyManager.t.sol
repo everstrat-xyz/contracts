@@ -989,19 +989,15 @@ contract StrategyManagerTest is ProtocolTestBase {
         assertEq(strategyManager.totalNAVInETH(), navBefore);
     }
 
-    function test_TotalNAVInETH_PricedQueueLiabilityLapsesAfterExpiry() public {
+    function test_TotalNAVInETH_UnchangedAtBatchExpiry() public {
         uint256 navBefore = strategyManager.totalNAVInETH();
         _queueExitAs(address(this), PRICED_QUEUE_EXIT_ETH);
         controllerContract.priceBatch();
 
-        (uint256 liability,) = exitQueue.liveRedemptionOffsets();
-        assertEq(strategyManager.totalNAVInETH(), navBefore - liability);
+        assertEq(strategyManager.totalNAVInETH(), navBefore);
 
         vm.warp(block.timestamp + exitQueue.MAX_BATCH_PROCESSING_TIME() + 1);
 
-        (uint256 liabilityAfter, uint256 escrowedAfter) = exitQueue.liveRedemptionOffsets();
-        assertEq(liabilityAfter, 0);
-        assertEq(escrowedAfter, 0);
         assertEq(strategyManager.totalNAVInETH(), navBefore);
     }
 
