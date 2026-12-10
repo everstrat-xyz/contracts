@@ -182,7 +182,7 @@ contract StrategyKeeperExecutorTest is ProtocolTestBase {
         vm.stopPrank();
     }
 
-    /// @dev Drops strategy NAV by `NAV_DROP_BPS` so the batch prices below the request-time price.
+    /// @dev Lowers the live base price below the request-time price.
     function _dropStrategyNav() internal {
         strategy.setNavInETH(DEPOSIT_TO_STRATEGY * (BPS - NAV_DROP_BPS) / BPS);
     }
@@ -682,16 +682,21 @@ contract StrategyKeeperExecutorTest is ProtocolTestBase {
         assertApproxEqAbs(executor.pendingRedemptionNeedsETH(), EXIT_ETH, 1);
     }
 
-    /// @dev Covers every payable request in a large batch. The estimate equals the NAV liability
-    ///      here because both scans cover the same batch and the keeper deducts zero tokens for slippage.
     function test_PendingRedemptionNeedsETH_CountsEveryUserInLargeBatch() public {
         uint256 batchId = _queueManySmallExits(MANY_EXIT_USERS);
         _priceQueuedBatch();
         assertEq(exitQueue.unprocessedUsersCount(batchId), MANY_EXIT_USERS);
 
+        uint256 needsAtPricing = executor.pendingRedemptionNeedsETH();
+        assertApproxEqAbs(needsAtPricing, MANY_EXIT_USERS * SMALL_EXIT_ETH, MANY_EXIT_USERS);
+
+        vm.deal(address(controller), address(controller).balance + 1 ether);
+        (,, uint256 remainingTokens,,) = exitQueue.batchInfo(batchId);
+        uint256 liveNeeds = executor.pendingRedemptionNeedsETH();
+        assertGt(liveNeeds, needsAtPricing);
+        assertEq(liveNeeds, remainingTokens.convertAssets(amm.eveBasePriceInETH()));
         (uint256 liabilityETH,) = exitQueue.liveRedemptionOffsets();
-        assertEq(executor.pendingRedemptionNeedsETH(), liabilityETH);
-        assertApproxEqAbs(executor.pendingRedemptionNeedsETH(), MANY_EXIT_USERS * SMALL_EXIT_ETH, MANY_EXIT_USERS);
+        assertEq(liabilityETH, 0);
     }
 
     /// @dev Settled requests drop out of `totalTokensToBurn`, so a partly processed batch only
@@ -706,8 +711,7 @@ contract StrategyKeeperExecutorTest is ProtocolTestBase {
         assertEq(exitQueue.unprocessedUsersCount(batchId), MANY_EXIT_USERS - PROCESSED_PREFIX);
         uint256 needsAfter = executor.pendingRedemptionNeedsETH();
         assertApproxEqAbs(needsBefore - needsAfter, PROCESSED_PREFIX * SMALL_EXIT_ETH, MANY_EXIT_USERS);
-        (uint256 liabilityETH,) = exitQueue.liveRedemptionOffsets();
-        assertEq(needsAfter, liabilityETH);
+        assertApproxEqAbs(needsAfter, (MANY_EXIT_USERS - PROCESSED_PREFIX) * SMALL_EXIT_ETH, MANY_EXIT_USERS);
     }
 
     /// @dev PR #64 review: an exiter with a tight tolerance whose request will close on slippage
@@ -717,36 +721,39 @@ contract StrategyKeeperExecutorTest is ProtocolTestBase {
         address griefer = makeAddr("griefer");
         _queueTightToleranceExit(griefer, GRIEFER_EXIT_ETH);
         uint256 batchId = _queueExit(user, EXIT_ETH);
-        _dropStrategyNav();
         _priceQueuedBatch();
+        uint256 needsAtPricing = executor.pendingRedemptionNeedsETH();
+        _dropStrategyNav();
 
-        (, uint256 finalEvePrice,,,) = exitQueue.batchInfo(batchId);
         (,,, uint256 userTokens,) = exitQueue.requestInfo(batchId, user);
-        assertEq(executor.pendingRedemptionNeedsETH(), userTokens.convertAssets(finalEvePrice));
-        (uint256 liabilityETH,) = exitQueue.liveRedemptionOffsets();
-        assertLt(executor.pendingRedemptionNeedsETH(), liabilityETH);
+        uint256 expectedPayout = userTokens.convertAssets(amm.eveBasePriceInETH());
+        assertEq(executor.pendingRedemptionNeedsETH(), expectedPayout);
+        assertLt(expectedPayout, needsAtPricing);
 
         // Pull only what the paying request needs; that is enough to process the whole batch,
         // because the skipped request does close on slippage (EVE back, no ETH paid).
         _perform(IStrategyKeeperExecutor.StrategyAction.WithdrawShortfall);
-        uint256 grieferEthBefore = griefer.balance;
+        // MockStrategy reports NAV manually. Reflect the ETH just moved to the Controller.
+        strategy.setNavInETH(strategy.navInETH() - strategy.totalWithdrawn());
+        (,,, uint256 tokensToReturn,) = exitQueue.requestInfo(batchId, griefer);
+        uint256 balanceBefore = token.balanceOf(griefer);
         controller.processRequests(batchId, 0, exitQueue.unprocessedUsersCount(batchId));
-        assertEq(griefer.balance, grieferEthBefore);
-        assertGt(token.balanceOf(griefer), 0);
+        assertEq(amm.claimableBalances(user), expectedPayout);
+        assertEq(amm.claimableBalances(griefer), 0);
+        assertEq(token.balanceOf(griefer), balanceBefore + tokensToReturn);
     }
 
-    /// @dev The slippage failure is beyond `MAX_USERS_COST_SCAN`, so both the keeper estimate
-    ///      and the NAV liability include it.
+    /// @dev Requests beyond the slippage scan are valued in full at the live price.
     function test_PendingRedemptionNeedsETH_CountsSlippageCloserPastScanCap() public {
         _deployCapitalToStrategy();
         uint256 batchId = _queueManySmallExits(executor.MAX_USERS_COST_SCAN());
         _queueTightToleranceExit(makeAddr("griefer"), SMALL_EXIT_ETH);
-        _dropStrategyNav();
         _priceQueuedBatch();
+        _dropStrategyNav();
         assertEq(exitQueue.unprocessedUsersCount(batchId), executor.MAX_USERS_COST_SCAN() + 1);
 
-        (uint256 liabilityETH,) = exitQueue.liveRedemptionOffsets();
-        assertEq(executor.pendingRedemptionNeedsETH(), liabilityETH);
+        (,, uint256 remainingTokens,,) = exitQueue.batchInfo(batchId);
+        assertEq(executor.pendingRedemptionNeedsETH(), remainingTokens.convertAssets(amm.eveBasePriceInETH()));
     }
 
     /// @dev The strategy executor reads the cursor from the registered queue executor — the

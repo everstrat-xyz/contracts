@@ -27,13 +27,11 @@ interface IExitQueue {
      * can be greater than standard interval between batches.
      */
     struct RedemptionRequestBatch {
-        // Packed into slot 0 (8 + 8 + 16): hot path for liveRedemptionOffsets loads this
-        // word then `finalEvePrice`. `canBeProcessed` is redundant with `pricedAt != 0`
-        // for "is priced"; lapse is the clock, not this flag (it stays true after expiry).
+        // The two timestamps and remaining token amount share one storage slot.
         uint64 pricedAt;
         uint64 createdAt;
         uint128 totalTokensToBurn;
-        // This price is in ETH terms (and normalized to 18 decimals)
+        // Reference price in ETH (18 decimals) recorded by priceBatch.
         uint256 finalEvePrice;
         bool canBeProcessed;
         mapping(address user => RedemptionRequest request) requests;
@@ -121,7 +119,6 @@ interface IExitQueue {
 
     /**
      * @notice Thrown when `pullRequest` is called after `MAX_BATCH_PROCESSING_TIME`.
-     * Live NAV has already dropped the batch's liability; settlement is no longer allowed.
      */
     error ExitQueueBatchExpired();
 
@@ -140,9 +137,8 @@ interface IExitQueue {
 
     /**
      * @notice Maximum time after `pricedAt` during which `pullRequest` may settle a
-     * priced batch. After this window, `pullRequest` reverts (`ExitQueueBatchExpired`)
-     * because live NAV has already dropped the batch's liability. Users recover via
-     * `closeRequest` / `AMM.cancelRedemption` (escape hatch).
+     * priced batch. After this window, `pullRequest` reverts with `ExitQueueBatchExpired`
+     * and users can recover their escrowed EVE via `AMM.cancelRedemption`.
      */
     function MAX_BATCH_PROCESSING_TIME() external pure returns (uint256);
 
@@ -150,7 +146,7 @@ interface IExitQueue {
      * @notice Max width of `[liveScanFromBatchId, currentBatchId)` that `priceBatch` will
      * allow. Keeper `MAX_BATCH_SCAN` is this value (both alias `ExitQueueLimits.MAX_LIVE_PRICED_BATCHES`).
      * Not a production cadence target — keeper `minBatchAge` (1 day) vs `MAX_BATCH_PROCESSING_TIME`
-     * (3 days) implies ~3 overlapping priced batches. The cap is an `enter()` gas / DoS bound.
+     * (3 days) implies ~3 overlapping priced batches.
      */
     function MAX_LIVE_PRICED_BATCHES() external pure returns (uint256);
 
@@ -168,30 +164,32 @@ interface IExitQueue {
     function currentBatchId() external view returns (uint256);
 
     /**
-     * @notice Left cursor of the live-NAV scan `[liveScanFromBatchId, currentBatchId)`.
+     * @notice Start of the priced batch range used by {priceBatch} to enforce the cap.
      * Every id in that range has been priced (`priceBatch` increments `currentBatchId`
      * only after marking the batch priced). Equals `currentBatchId` when the range is
      * empty — including at initialize, when batch 1 is the unpriced current batch.
-     * Advanced on writes past empty or expired batches; the view still time-filters
-     * so liability lapses at expiry with no tx.
+     * Queue writes advance the cursor past empty or expired batches.
      */
     function liveScanFromBatchId() external view returns (uint256);
 
     /**
-     * @notice Live share-price offsets for in-window priced, unfinished batches.
-     * `liabilityETH` is deducted from StrategyManager NAV; `escrowedSupply` from EVE
-     * `totalSupply` in AMM pricing and fee mint. Both are zero for unpriced requests
-     * (still cancellable equity) and for batches past `MAX_BATCH_PROCESSING_TIME`.
-     * @return liabilityETH ETH reserved for in-window priced redemptions
-     * @return escrowedSupply EVE still escrowed on the AMM for those redemptions
+     * @notice Share-price offsets for queued redemptions. Always `(0, 0)` since v1.1.0
+     * (audit G1): queued EVE stays ordinary equity in NAV and supply until it is paid, and
+     * is paid at the live price, so there is no fixed-price carve-out that could lapse and
+     * step the price. Kept so AMM and StrategyManager pricing need no change.
+     * @return liabilityETH NAV deduction for queued redemptions (zero).
+     * @return escrowedSupply Supply deduction for queued EVE (zero).
      */
     function liveRedemptionOffsets() external view returns (uint256 liabilityETH, uint256 escrowedSupply);
 
     /**
      * @notice Get the information about a batch
      * @param _batchId The ID of the batch
-     * @return canBeProcessed Whether the batch can be processed
-     * @return finalEvePrice The final EVE price
+     * @return canBeProcessed Whether the batch has been priced. This flag stays true after expiry.
+     * @return finalEvePrice The EVE settlement price. For a priced batch inside
+     * `MAX_BATCH_PROCESSING_TIME` this is the live `AMM.eveBasePriceInETH()`, or the price
+     * {pullRequest} already pinned earlier in the same transaction (audit G1). For an
+     * unpriced (0) or lapsed batch it is the value stored by {priceBatch}.
      * @return totalTokensToBurn The total amount of tokens to burn
      * @return createdAt The timestamp when the batch was created
      * @return pricedAt The timestamp when the batch was priced
@@ -276,7 +274,8 @@ interface IExitQueue {
      * - Contract is not paused
      * - `_evePrice` is non-zero
      * - `[liveScanFromBatchId, currentBatchId)` width is below `MAX_LIVE_PRICED_BATCHES`
-     * @param _evePrice The final EVE settlement price (the live base price, NAV−L / live supply)
+     * @param _evePrice The base price at pricing time. Recorded for reference only: requests
+     * settle at the live price at payout (audit G1), see {batchInfo}.
      */
     function priceBatch(uint256 _evePrice) external;
 
@@ -301,6 +300,11 @@ interface IExitQueue {
      * Requirements:
      * - Contract is not paused
      * - Batch is priced and still inside `MAX_BATCH_PROCESSING_TIME`
+     * - The settlement price is non-zero (`ExitQueueZeroPrice`)
+     *
+     * Slippage is judged against the settlement price: the live `AMM.eveBasePriceInETH()`
+     * on the first pull of the batch in a transaction, which is then pinned in transient
+     * storage for the rest of that transaction (audit G1).
      * @param _batchId The ID of the batch
      * @param _user The address of the user
      */

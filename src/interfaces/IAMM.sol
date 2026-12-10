@@ -187,8 +187,8 @@ interface IAMM {
 
     /**
      * @notice Gets the current base price per token in terms of ETH.
-     * @dev Uses live NAV / live supply: in-window priced ExitQueue liability and escrowed
-     *      EVE are excluded. Unpriced queued shares remain equity until `priceBatch`.
+     * @dev Uses NAV divided by outstanding EVE, including queued EVE until settlement
+     *      burns it. NAV counts only the AMM's free ETH after reserving settled claims.
      * @return uint256 The base price of 1 EVE in ETH terms.
      */
     function eveBasePriceInETH() external view returns (uint256);
@@ -250,10 +250,8 @@ interface IAMM {
 
     /**
      * @notice Function to redeem ETH by burning protocol tokens.
-     * Burning is priced at the live base price (NAV−L) / liveSupply, so EVE is always redeemed
-     * against the assets backing it and the base price grows with supply as the
-     * bonding-curve premium is retained by remaining holders. Unpriced queued EVE stays
-     * in the denominator (cancellable equity).
+     * Immediate redemptions burn EVE at the live base price. Queued EVE remains in
+     * total supply and redeems at the live base price when the request is processed.
      *
      * Requirements:
      * - Amount of requested ETH is positive

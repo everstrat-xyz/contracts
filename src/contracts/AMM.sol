@@ -151,9 +151,7 @@ contract AMM is IAMM, RegistryClient, Pausable, ReentrancyGuard {
         uint256 totalSupply = eve.totalSupply();
         uint256 nav = _navInETH();
 
-        // Burning settles at the base (NAV) price, so EVE is always redeemed against
-        // the assets backing it. Live supply excludes in-window priced escrow (NAV is
-        // already net of that liability via StrategyManager).
+        // Queued EVE participates in the base price until settlement burns it.
         uint256 basePrice = _basePriceFromNAV(nav, _liveSupply(totalSupply));
 
         uint256 evePrice = basePrice;
@@ -477,8 +475,8 @@ contract AMM is IAMM, RegistryClient, Pausable, ReentrancyGuard {
     }
 
     /**
-     * @dev EVE supply participating in live share price: `totalSupply` minus in-window
-     * priced escrow. Unpriced queued tokens stay in the denominator (cancellable equity).
+     * @dev Applies the queue's supply offset. ExitQueue v1.1.0 returns zero, so all
+     * outstanding EVE participates in the share price, including queued EVE.
      */
     function _liveSupply(uint256 _totalSupply) internal view returns (uint256) {
         (, uint256 escrowed) = ExitQueue(payable(_registry.exitQueue())).liveRedemptionOffsets();

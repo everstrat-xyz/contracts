@@ -972,10 +972,8 @@ contract StrategyManager is
      *           + Controller balance (undistributed funds awaiting strategy allocation)
      *           + AMM free balance (ETH available on AMM; excludes lockedForClaims)
      *           + ETH value of each whitelisted supported-ERC-20 balance (via the protocol Oracle)
-     *           − in-window priced ExitQueue liability (`liveRedemptionOffsets`)
-     *      Unpriced queued EVE is still equity and is not deducted. Liability lapses when a batch
-     *      exceeds `ExitQueue.MAX_BATCH_PROCESSING_TIME` (no reset transaction). Reverts if
-     *      liability exceeds gross NAV (fail-closed).
+     *           − the ETH offset reported by ExitQueue (zero since v1.1.0)
+     *      Queued EVE remains equity until settlement burns it and locks ETH for the claim.
      *      If any strategy's `navInETH()` reverts, this function reverts and enter/exit/pricing
      *      are frozen until the strategy is fixed or force-removed via `forceRemoveStrategy()`.
      *      Supported-ERC-20 pricing is equally fail-closed: a stale or invalid Oracle feed for a
