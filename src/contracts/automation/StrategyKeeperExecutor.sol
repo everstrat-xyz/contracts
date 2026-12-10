@@ -350,14 +350,11 @@ contract StrategyKeeperExecutor is IStrategyKeeperExecutor, KeeperExecutorBase {
         }
     }
 
-    /// @dev Costs the whole remaining batch from `totalTokensToBurn`, which already nets out every
-    ///      processed / closed request, so no request is missed however many users the batch
-    ///      holds (audit G5). Requests among the first `MAX_USERS_COST_SCAN` users that will
-    ///      close on slippage are subtracted: they are never paid, and counting them would let an
-    ///      exiter with a tight tolerance pull LP that then sits idle on the Controller. Users
-    ///      past the scan are counted in full, so the estimate can only err high, never short.
+    /// @dev Values the whole remaining batch at the settlement price returned by batchInfo.
+    ///      Subtracts requests in the scanned prefix that would close on slippage at that price.
+    ///      Counting the rest in full gives an upper bound for this batch at the quoted price.
     function _batchSettlementCost(IExitQueue _queue, uint256 _batchId) internal view returns (uint256) {
-        (bool canBeProcessed, uint256 finalEvePrice, uint256 totalTokensToBurn,, uint256 pricedAt) =
+        (bool canBeProcessed, uint256 settlementPrice, uint256 totalTokensToBurn,, uint256 pricedAt) =
             _queue.batchInfo(_batchId);
         if (!canBeProcessed) return 0;
         if (pricedAt > 0 && block.timestamp > pricedAt + _queue.MAX_BATCH_PROCESSING_TIME()) return 0;
@@ -373,11 +370,11 @@ contract StrategyKeeperExecutor is IStrategyKeeperExecutor, KeeperExecutorBase {
             (,, uint256 evePriceAtRequestTime, uint256 tokensToBurn, uint256 priceTolerance) =
                 _queue.requestInfo(_batchId, users[i]);
 
-            if (finalEvePrice.isRelativelyLessThan(evePriceAtRequestTime, priceTolerance)) {
+            if (settlementPrice.isRelativelyLessThan(evePriceAtRequestTime, priceTolerance)) {
                 closingTokens += tokensToBurn;
             }
         }
 
-        return (totalTokensToBurn - closingTokens).convertAssets(finalEvePrice);
+        return (totalTokensToBurn - closingTokens).convertAssets(settlementPrice);
     }
 }
